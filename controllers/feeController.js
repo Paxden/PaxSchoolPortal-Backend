@@ -1,114 +1,190 @@
-import Fee from "../models/Fee.js";
-import Student from "../models/Students.js";
+const Fee = require("../models/Fee");
+const Payment = require("../models/payment");
+const Student = require("../models/Students");
+const cloudinary = require("../config/cloudinary"); // configure Cloudinary
+const fs = require("fs");
 
-// Get all fees for a student (from Student collection)
-export const getStudentFees = async (req, res) => {
+// ---------- Admin Controllers ---------- //
+
+exports.createFee = async (req, res) => {
   try {
-    const student = await Student.findById(req.params.studentId);
-    if (!student) {
-      return res.status(404).json({ message: "Student not found" });
-    }
+    const { title, session, semester, amount } = req.body;
+    const exists = await Fee.findOne({ title, session, semester });
+    if (exists) return res.status(400).json({ message: "Fee already exists." });
 
-    res.json(student.fees); // return student’s fees history
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: "Error fetching student fees" });
+    const fee = await Fee.create({ title, session, semester, amount });
+    res.status(201).json(fee);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
   }
 };
 
-// Get all students for a fee (admin view)
-export const getFeeStudents = async (req, res) => {
+exports.getFees = async (req, res) => {
   try {
-    const fee = await Fee.findById(req.params.feeId).populate(
-      "students",
-      "name email department"
-    );
-    if (!fee) {
-      return res.status(404).json({ message: "Fee not found" });
-    }
-
-    res.json(fee.students);
-  } catch (error) {
-    console.error(error);
-    res.status(500).json({ message: "Error fetching fee students" });
+    const fees = await Fee.find().sort({ createdAt: -1 });
+    res.json(fees);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
   }
 };
 
-// Create a new fee record (student pays)
-export const createStudentFee = async (req, res) => {
+exports.verifyFee = async (req, res) => {
   try {
-    const { session, semester, amount } = req.body;
+    const { paymentId } = req.params;
+    const { status } = req.body;
+    const payment = await Payment.findById(paymentId);
+    if (!payment) return res.status(404).json({ message: "Payment not found" });
 
-    const student = await Student.findById(req.params.studentId);
-    if (!student) return res.status(404).json({ message: "Student not found" });
-
-    const newFee = new Fee({
-      student: student._id,
-      session,
-      semester,
-      amount,
-      status: "Paid", // student marks as paid first
-    });
-
-    await newFee.save();
-    res.json(newFee);
-  } catch (error) {
-    res.status(500).json({ message: error.message });
+    payment.status = status;
+    await payment.save();
+    res.json(payment);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
   }
 };
 
-// Mark fee as paid (student action)
-// Mark fee as paid (student action)
-export const markFeeAsPaid = async (req, res) => {
+exports.getPaidStudents = async (req, res) => {
   try {
-    const { studentId, feeId } = req.params;
+    const { feeId } = req.params;
+    const payments = await Payment.find({ fee: feeId })
+      .populate(
+        "student",
+        "studentId firstName lastName faculty department passport"
+      )
+      .populate("fee", "title amount session semester")
+      .sort({ createdAt: -1 });
+    res.json(payments);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
 
-    // 1. Find the student
+exports.getUnpaidStudents = async (req, res) => {
+  try {
+    const { feeId } = req.params;
+    const allStudents = await Student.find();
+    const paid = await Payment.find({ fee: feeId }).distinct("student");
+    const unpaid = allStudents.filter((s) => !paid.includes(s._id.toString()));
+    res.json(unpaid);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+exports.getAllPayments = async (req, res) => {
+  try {
+    const payments = await Payment.find()
+      .populate({
+        path: "student",
+        populate: [{ path: "faculty" }, { path: "department" }],
+      })
+      .populate("fee")
+      .sort({ createdAt: -1 });
+    res.json(payments);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+};
+
+// ---------- Student Controllers ---------- //
+
+exports.uploadDocuments = async (req, res) => {
+  try {
+    const { studentId } = req.params;
     const student = await Student.findById(studentId);
     if (!student) return res.status(404).json({ message: "Student not found" });
 
-    // 2. Find the fee in student's embedded fees
-    const fee = student.fees.id(feeId);
-    if (!fee) return res.status(404).json({ message: "Fee not found" });
+    const updates = {};
+    const fields = ["passport", "olevel", "jamb", "receipt"];
 
-    // 3. Update fee status if not already paid
-    if (fee.status === "Paid" || fee.status === "Approved") {
-      return res
-        .status(400)
-        .json({ message: "Fee is already paid or approved" });
+    for (let field of fields) {
+      if (req.files?.[field]) {
+        // Upload to Cloudinary
+        const file = req.files[field][0];
+        const result = await cloudinary.uploader.upload(file.path, {
+          folder: `students/${studentId}/${field}`,
+        });
+        updates[field] = result.secure_url;
+      }
     }
 
-    fee.status = "Paid"; // student marked it as paid (awaiting admin approval)
-
-    // 4. Save student document
+    Object.assign(student, updates);
     await student.save();
-
-    res.json({
-      message: "Fee marked as paid. Awaiting admin approval.",
-      fee,
-      studentFees: student.fees,
-    });
+    res.status(200).json(student);
   } catch (err) {
-    console.error(err);
-    res.status(500).json({ message: "Server error" });
+    res.status(500).json({ message: err.message });
   }
 };
 
-// Approve fee payment (Admin action)
-export const approveFeePayment = async (req, res) => {
+exports.payFee = async (req, res) => {
   try {
-    const fee = await Fee.findOne({
-      _id: req.params.feeId,
-      student: req.params.studentId,
-    });
+    const { studentId } = req.params;
+    const { feeId } = req.body;
 
+    if (!feeId) {
+      return res.status(400).json({ message: "Fee ID is required" });
+    }
+
+    const student = await Student.findById(studentId);
+    if (!student) return res.status(404).json({ message: "Student not found" });
+
+    const fee = await Fee.findById(feeId);
     if (!fee) return res.status(404).json({ message: "Fee not found" });
 
-    fee.status = "Approved";
-    await fee.save();
+    let receiptUrl = null;
+    if (req.file) {
+      const result = await cloudinary.uploader.upload(req.file.path, {
+        folder: `students/${studentId}/receipts`,
+      });
+      receiptUrl = result.secure_url;
 
-    res.json(fee);
-  } catch (error) {
-    res.status(500).json({ message: "Error approving fee" });
+    
+    }
+
+    const existingPayment = await Payment.findOne({
+      student: student._id,
+      fee: fee._id,
+      status: { $in: ["pending", "verified"] },
+    });
+
+    if (existingPayment) {
+      return res
+        .status(400)
+        .json({ message: "Payment already submitted for this fee." });
+    }
+
+    const payment = await Payment.create({
+      student: student._id,
+      fee: fee._id,
+      receipt: receiptUrl,
+      status: "pending",
+      amount: fee.amount, // Assuming fee has an amount field
+      paidAt: new Date(),
+    });
+
+    student.payments.push(payment._id);
+    await student.save();
+
+    // Populate the response with useful data
+    const populatedPayment = await Payment.findById(payment._id)
+      .populate("fee", "name amount dueDate")
+      .populate("student", "name studentId");
+
+    res.status(201).json(populatedPayment);
+  } catch (err) {
+    console.error("Payment error:", err);
+    res.status(500).json({ message: err.message });
+  }
+};
+
+exports.getStudentPayments = async (req, res) => {
+  try {
+    const { studentId } = req.params;
+    const payments = await Payment.find({ student: studentId })
+      .populate("fee", "title semester session amount")
+      .sort({ createdAt: -1 });
+    res.json(payments);
+  } catch (err) {
+    res.status(500).json({ message: err.message });
   }
 };

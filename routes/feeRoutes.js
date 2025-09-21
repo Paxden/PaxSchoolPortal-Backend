@@ -1,19 +1,41 @@
-import express from "express";
-import {
-  getStudentFees,
-  markFeeAsPaid,
-  approveFeePayment,
-} from "../controllers/feeController.js";
+const express = require("express");
+const upload = require("../middlewares/upload.js");
+const {
+  createFee,
+  getFees,
+  payFee,
+  verifyFee,
+  getPaidStudents,
+  getUnpaidStudents,
+  getAllPayments,
+  getStudentPayments,
+  uploadDocuments,
+} = require("../controllers/feeController.js");
 
 const router = express.Router();
 
-// GET student fees
-router.get("/:studentId/fees", getStudentFees);
+// ---------- Admin Routes ----------
+router.post("/", createFee);
+router.get("/", getFees);
+router.get("/payments", getAllPayments);
+router.put("/verify/:paymentId", verifyFee);
+router.get("/:feeId/paid", getPaidStudents);
+router.get("/:feeId/unpaid", getUnpaidStudents);
 
-// PUT student mark fee as paid
-router.put("/:studentId/fees/mark-paid", markFeeAsPaid);
+// ---------- Student Routes ----------
+router.post(
+  "/:studentId/upload",
+  upload.fields([
+    { name: "passport", maxCount: 1 },
+    { name: "olevel", maxCount: 1 },
+    { name: "jamb", maxCount: 1 },
+    { name: "receipt", maxCount: 1 },
+  ]),
+  uploadDocuments
+);
 
-// PUT admin approve fee
-router.put("/:studentId/fees/:feeId/approve", approveFeePayment);
+router.post("/:studentId/pay", upload.single("receipt"), payFee);
 
-export default router;
+router.get("/:studentId/payments", getStudentPayments);
+
+module.exports = router;

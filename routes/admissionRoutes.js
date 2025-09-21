@@ -1,5 +1,5 @@
 const express = require("express");
-const router = express.Router();
+const upload = require("../middlewares/upload");
 const {
   apply,
   checkStatus,
@@ -10,16 +10,24 @@ const {
   approveFee,
 } = require("../controllers/admissionControllers");
 
-// Public
-router.post("/apply", apply);
-router.get("/status/:email", checkStatus);
+const router = express.Router();
 
-// Admin
+// Apply with files
+router.post(
+  "/apply",
+  upload.fields([
+    { name: "passport", maxCount: 1 },
+    { name: "jamb", maxCount: 1 },
+    { name: "olevel", maxCount: 1 },
+  ]),
+  apply
+);
+
+router.get("/status/:email", checkStatus);
 router.get("/", getApplicants);
 router.get("/students", getStudents);
 router.patch("/:id/accept", approveApplication);
 router.patch("/:id/reject", rejectApplication);
-// Approve fees payment
-router.put("/approve-fee/:studentId", approveFee);
+router.put("/fees/:studentId/fees/:feeId/approve", approveFee);
 
 module.exports = router;
